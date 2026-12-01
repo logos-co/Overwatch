@@ -10,10 +10,6 @@
 
 [actions-url]: https://github.com/logos-co/Overwatch/actions/workflows/main.yml?query=workflow%3ACI+branch%3Amain
 
-[codecov-badge]: https://img.shields.io/codecov/c/github/logos-co/Overwatch?style=for-the-badge&logo=codecov
-
-[codecov-url]: https://codecov.io/github/logos-co/Overwatch
-
 [crates-badge]: https://img.shields.io/crates/v/overwatch.svg?style=for-the-badge&color=fc8d62&logo=rust
 
 [crates-url]: https://crates.io/crates/overwatch
@@ -31,7 +27,6 @@
 [![MIT License][mit-badge]][mit-url]
 [![Apache License][apache-badge]][apache-url]
 [![Build Status][actions-badge]][actions-url]
-[![Codecov Status][codecov-badge]][codecov-url]
 [![crates.io][crates-badge]][crates-url]
 [![docs.rs][docs-badge]][docs-url]
 
