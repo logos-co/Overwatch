@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "0 3 * * *"
 
+permissions:
+  contents: read
+
 jobs:
   check-latest-version:
     name: Fetch and compare latest Rust release
@@ -40,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: check-latest-version
     if: ${{ needs.check-latest-version.outputs.new-version-available == 'true' }}
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
