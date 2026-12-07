@@ -135,31 +135,36 @@ where
         &self.operator_fuse_sender
     }
 
+    /// Whether the [`InboundRelay`] is in [`ServiceResources`], ready to be
+    /// handed to the `Service`.
+    #[must_use]
+    pub const fn has_inbound_relay(&self) -> bool {
+        self.inbound_relay.is_some()
+    }
+
     /// Retrieves the [`InboundRelay`]'s receiver from the channel and rebuilds
     /// a new [`InboundRelay`].
     ///
-    /// Only one [`InboundRelay`] exists at a time for a given `Service`.
-    ///
-    /// This function must be called only if awaiting a `Service` to be Dropped,
-    /// which is when the [`InboundRelay`]'s receiver is returned.
+    /// Only one [`InboundRelay`] exists at a time for a given `Service`. The
+    /// previous one returns its receiver through the channel when it's
+    /// dropped, normally when the `Service` stops. This doesn't wait for it.
     ///
     /// # Errors
     ///
-    /// If the [`InboundRelay`] already exists in [`ServiceResources`].
-    ///
-    /// # Panics
-    ///
-    /// If the [`InboundRelay`]'s receiver cannot be retrieved from the channel.
+    /// If the [`InboundRelay`] already exists in [`ServiceResources`], or if
+    /// the previous one hasn't been dropped yet.
     pub fn rebuild_inbound_relay(&mut self) -> Result<(), DynError> {
         if self.inbound_relay.is_some() {
             return Err(DynError::from("Inbound relay already exists."));
         }
-        let inbound_relay_receiver =
-            self.inbound_relay_retriever_receiver
-                .recv()
-                .unwrap_or_else(|error| {
-                    panic!("Failed to retrieve the InboundRelay's receiver: {error}")
-                });
+        let inbound_relay_receiver = self
+            .inbound_relay_retriever_receiver
+            .try_recv()
+            .map_err(|error| {
+                DynError::from(format!(
+                    "The previous InboundRelay hasn't been dropped, so its receiver can't be retrieved: {error}"
+                ))
+            })?;
         let inbound_relay = InboundRelay::new(
             inbound_relay_receiver,
             self.inbound_relay_retriever_sender.clone(),
