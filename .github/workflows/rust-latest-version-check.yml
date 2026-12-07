@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        with:
+          persist-credentials: false
       - name: Fetch latest Rust release
         id: latest-version
         run: |
@@ -28,8 +30,11 @@ jobs:
           echo "VERSION=$INSTALLED" >> $GITHUB_OUTPUT
       - name: Compare latest and local Rust versions
         id: compare-versions
+        env:
+          LATEST_VERSION: ${{ steps.latest-version.outputs.VERSION }}
+          INSTALLED_VERSION: ${{ steps.installed-version.outputs.VERSION }}
         run: |
-          if [ "${{ steps.latest-version.outputs.VERSION }}" != "${{ steps.installed-version.outputs.VERSION }}" ]; then
+          if [ "$LATEST_VERSION" != "$INSTALLED_VERSION" ]; then
             NEW_VERSION_AVAILABLE=true
           else
             NEW_VERSION_AVAILABLE=false
@@ -49,6 +54,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        with:
+          persist-credentials: false
       - name: Create a GH issue (if it does not exist)
         uses: JasonEtco/create-an-issue@1b14a70e4d8dc185e5cc76d3bec9eab20257b2c5 # Version 2.9.2
         env:
