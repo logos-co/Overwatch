@@ -370,11 +370,16 @@ where
     /// Handles a [`LifecycleMessage::Stop`] event, ensuring proper shutdown and
     /// cleanup:
     ///
+    /// - The `Service` task is aborted.
     /// - A `fuse` is sent to the
     ///   [`StateHandle`](crate::services::state::StateHandle), so its task is
     ///   gracefully stopped.
-    /// - The `Service` task is aborted.
     /// - Final cleanup is performed.
+    ///
+    /// The `Service` is stopped first, as when it finishes on its own.
+    /// Otherwise it could keep updating its state while the `StateHandle`
+    /// processes the last one, and those updates would never reach the
+    /// `StateOperator`.
     async fn handle_stop<Service>(
         service_task_handle: &mut Option<ServiceTaskHandle>,
         state_handle_task_handle: &mut Option<JoinHandle<()>>,
@@ -388,8 +393,8 @@ where
     ) where
         RuntimeServiceId: AsServiceId<Service> + Display + Sync,
     {
-        Self::stop_state_handle_task(service_resources, state_handle_task_handle).await;
         let service_task_result = Self::stop_service_task(service_task_handle).await;
+        Self::stop_state_handle_task(service_resources, state_handle_task_handle).await;
         Self::finish_stop::<Service>(service_task_result, service_resources);
     }
 
