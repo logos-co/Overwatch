@@ -1,8 +1,11 @@
-use std::{any::Any, fmt::Display};
+use std::{any::Any, fmt::Display, time::Duration};
 
-use tokio::task::{JoinError, JoinHandle};
+use tokio::{
+    task::{JoinError, JoinHandle},
+    time::{sleep, timeout},
+};
 use tokio_stream::StreamExt as _;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::{
     DynError,
@@ -21,6 +24,13 @@ type ServiceTaskHandle = JoinHandle<Result<(), DynError>>;
 /// How the `Service` task ended: the value returned by the `Service`, or the
 /// reason why its task didn't complete (a panic, or being aborted).
 type ServiceTaskResult = Result<Result<(), DynError>, JoinError>;
+
+/// How long a start waits for the `Service`'s previous `InboundRelay` to be
+/// dropped, which returns its receiver.
+const INBOUND_RELAY_RETRIEVAL_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often a start checks whether the previous `InboundRelay` has been
+/// dropped.
+const INBOUND_RELAY_RETRIEVAL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Extracts the message from the payload of a panic.
 ///
@@ -223,7 +233,9 @@ where
                                     &mut service_task_handle,
                                     &mut state_handle_task_handle,
                                     task_names,
-                                ) {
+                                )
+                                .await
+                                {
                                     error!(error, "Failed to start service.");
                                     continue;
                                 }
@@ -290,7 +302,13 @@ where
 
     /// Handles a [`LifecycleMessage::Start`] event, ensuring the `Service` task
     /// and its corresponding `StateHandle` task are both started correctly.
-    fn handle_start<Service>(
+    ///
+    /// # Errors
+    ///
+    /// If the initial state can't be created, the `Service`'s previous
+    /// `InboundRelay` hasn't been dropped, or the `Service` fails to
+    /// initialise. The `Service` then stays stopped, and can be started again.
+    async fn handle_start<Service>(
         service_resources: &mut ServiceResources<
             Message,
             Settings,
@@ -311,15 +329,16 @@ where
             .get_service_initial_state()
             .map_err(|error| format!("Failed to create the initial state: {error}"))?;
 
-        let service_resources_handle = service_resources.as_handle().unwrap_or_else(|error| {
-            panic!("Failed to create the ServiceResourcesHandle: {error}");
-        });
-        let service = match Service::init(service_resources_handle, initial_state.clone()) {
-            Ok(service) => service,
-            Err(error) => {
-                panic!("Service couldn't be initialised: {error}");
-            }
-        };
+        Self::retrieve_inbound_relay(service_resources)
+            .await
+            .map_err(|error| format!("Failed to retrieve the InboundRelay: {error}"))?;
+        let service_resources_handle = service_resources
+            .as_handle()
+            .map_err(|error| format!("Failed to create the ServiceResourcesHandle: {error}"))?;
+        // A failed `init` drops the handle, and so the `InboundRelay`, which
+        // the next start retrieves.
+        let service = Service::init(service_resources_handle, initial_state.clone())
+            .map_err(|error| format!("Service couldn't be initialised: {error}"))?;
 
         service_resources
             .state_updater()
@@ -339,6 +358,39 @@ where
         );
 
         Ok(())
+    }
+
+    /// Rebuilds the `InboundRelay` if it isn't in the [`ServiceResources`].
+    ///
+    /// The `Service`'s previous `InboundRelay` normally comes back as soon as
+    /// the `Service` stops. If the `Service` handed it to another task, it only
+    /// comes back once that task drops it, so this waits up to
+    /// [`INBOUND_RELAY_RETRIEVAL_TIMEOUT`] for it.
+    async fn retrieve_inbound_relay(
+        service_resources: &mut ServiceResources<
+            Message,
+            Settings,
+            State,
+            StateOp,
+            RuntimeServiceId,
+        >,
+    ) -> Result<(), DynError> {
+        if service_resources.has_inbound_relay() {
+            return Ok(());
+        }
+        let retrieval = async {
+            while service_resources.rebuild_inbound_relay().is_err() {
+                sleep(INBOUND_RELAY_RETRIEVAL_INTERVAL).await;
+            }
+        };
+        if timeout(INBOUND_RELAY_RETRIEVAL_TIMEOUT, retrieval)
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        // One last attempt, which reports why it can't be rebuilt.
+        service_resources.rebuild_inbound_relay()
     }
 
     fn start_tasks<Service>(
@@ -370,11 +422,16 @@ where
     /// Handles a [`LifecycleMessage::Stop`] event, ensuring proper shutdown and
     /// cleanup:
     ///
+    /// - The `Service` task is aborted.
     /// - A `fuse` is sent to the
     ///   [`StateHandle`](crate::services::state::StateHandle), so its task is
     ///   gracefully stopped.
-    /// - The `Service` task is aborted.
     /// - Final cleanup is performed.
+    ///
+    /// The `Service` is stopped first, as when it finishes on its own.
+    /// Otherwise it could keep updating its state while the `StateHandle`
+    /// processes the last one, and those updates would never reach the
+    /// `StateOperator`.
     async fn handle_stop<Service>(
         service_task_handle: &mut Option<ServiceTaskHandle>,
         state_handle_task_handle: &mut Option<JoinHandle<()>>,
@@ -388,8 +445,8 @@ where
     ) where
         RuntimeServiceId: AsServiceId<Service> + Display + Sync,
     {
-        Self::stop_state_handle_task(service_resources, state_handle_task_handle).await;
         let service_task_result = Self::stop_service_task(service_task_handle).await;
+        Self::stop_state_handle_task(service_resources, state_handle_task_handle).await;
         Self::finish_stop::<Service>(service_task_result, service_resources);
     }
 
@@ -438,11 +495,11 @@ where
     ) where
         RuntimeServiceId: AsServiceId<Service> + Display + Sync,
     {
-        service_resources
-            .rebuild_inbound_relay()
-            .unwrap_or_else(|error| {
-                panic!("Could not rebuild the InboundRelay: {error}");
-            });
+        // If something still holds the `InboundRelay`, the next start waits for
+        // it.
+        if let Err(error) = service_resources.rebuild_inbound_relay() {
+            warn!("Could not rebuild the InboundRelay yet: {error}");
+        }
 
         let panic_payload = match service_task_result {
             Ok(Ok(())) => None,
